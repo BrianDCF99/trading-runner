@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+*.log
+
+# Local environment/secrets
+.env
+.env.*
+!.env.example
