@@ -11,7 +11,7 @@ This glossary defines the terms used across `trading-runner`, the database schem
 | Trigger | Why a cycle started: `startup`, `interval`, or `manual`. |
 | Orchestrator | The component that coordinates one cycle end-to-end (`src/engine/orchestrator.ts`). |
 | Plugin | A strategy adapter that returns normalized setup objects for a specific exchange. |
-| Strategy | A concrete trading logic implementation (for example funding short, new listing variant). |
+| Strategy | A concrete trading logic implementation (for example Funding Rule I v7, new listing variant). |
 | Strategy suite | A plugin that can expose multiple strategy IDs under one parent plugin ID. |
 
 ## 2) Setup Terms (Current Naming)
@@ -46,20 +46,23 @@ The code now uses "setup" terminology, but DB table and column names remain on l
 | Term | Definition |
 |---|---|
 | Strategy tracker | Persisted JSON state used to restore in-progress strategy memory after restart. |
-| Funding tracker | Per-symbol memory for funding strategy phases and normalization timing. |
+| Funding tracker | Per-symbol memory for funding Rule I phases, normalization events, and hold lifecycle timing. |
 | Listing position tracker | Per-symbol memory for listing strategy legs and hold state. |
 | Hydration | Loading persisted tracker JSON from DB into in-memory maps on startup. |
 | Snapshot | Persisting current in-memory tracker state back to DB at cycle end. |
 
-## 5) Funding Strategy Terms
+## 5) Funding Strategy Terms (Rule I v7)
 
 | Term | Definition |
 |---|---|
-| `WATCHING` | Monitoring for extreme funding condition; no entry prep yet. |
-| `NORMALIZED` | Extreme funding passed and normalization detected; delay timer started. |
-| `DELAY_COMPLETE` | Delay window elapsed after normalization; waiting for final confirmation. |
-| `READY` | Funding setup met all staged conditions and is ready. |
-| `SKIPPED` | Not actionable or intentionally excluded for current cycle context. |
+| `WATCHING` | Monitoring funding for an extreme episode and waiting for normalization event. |
+| `READY` | Normalization event matched Rule I checks and entry is ready now. |
+| `HOLDING` | Entry window elapsed and funding short is assumed to be in hold state. |
+| `READY_CLOSE` | Fixed hold duration completed; close should be executed now. |
+| `CLOSED` | Close window elapsed and lifecycle is finished. |
+| `SKIPPED` | Normalization happened but Rule I checks failed; no trade. |
+| `pump_before_extreme` | Max price run-up from episode start to extreme point; must stay below 3%. |
+| `prev_signal_gap` | Time since previous normalization signal for same token; must be below 4h. |
 
 ## 6) New Listing Strategy Terms
 

@@ -9,6 +9,7 @@
     "start": "node dist/index.js",
     "lint": "eslint \"src/**/*.ts\"",
     "telegram:mock-triggers": "tsx src/scripts/telegramMockTriggers.ts",
+    "telegram:mock-funding-triggers": "tsx src/scripts/telegramMockFundingTriggers.ts",
     "telegram:mock-binance-timeline": "tsx src/scripts/telegramMockBinanceTimeline.ts"
   },
   "dependencies": {

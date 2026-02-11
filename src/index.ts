@@ -65,12 +65,13 @@ async function executeCycle(trigger: "startup" | "interval" | "manual"): Promise
 
     if (bot.enabled) {
       for (const event of result.newListingNotifications) {
-        await bot.sendMessage(
-          formatNewListingMessage({
-            exchange: config.exchange,
-            setup: event.setup,
-          })
-        );
+        const message = formatNewListingMessage({
+          exchange: config.exchange,
+          setup: event.setup,
+        });
+        if (message.trim().length > 0) {
+          await bot.sendMessage(message);
+        }
       }
 
       for (const event of result.readyNotifications) {
@@ -194,14 +195,23 @@ async function handleTelegramCommand(cmd: TelegramCommand): Promise<void> {
         strategyIds: catalog.strategyIds,
         limit: 100,
       });
-      const watchingPhases = new Set(["WATCHING", "READY_LEG1", "READY_LEG2", "READY_S7", "CLOSED"]);
-      const visibleTracked = tracked.filter((setup) => watchingPhases.has(setup.phase));
+      const visiblePhases = new Set(catalog.watchingSections.map((section) => section.phase));
+      const visibleTracked = tracked.filter((setup) => visiblePhases.has(setup.phase));
+      const phaseToSectionTitle = Object.fromEntries(
+        catalog.watchingSections.map((section) => [section.phase, section.title])
+      );
+      const sectionOrder = Array.from(new Set(catalog.watchingSections.map((section) => section.title)));
       const message = formatWatchingFlowMessage(
         visibleTracked.map((setup) => ({
           symbol: setup.symbol,
           phase: setup.phase,
           nextAlert: resolveWatchingCheckpointLabel(setup),
-        }))
+        })),
+        {
+          title: "Watching",
+          phaseToSectionTitle,
+          sectionOrder,
+        }
       );
 
       await bot.sendMessage(

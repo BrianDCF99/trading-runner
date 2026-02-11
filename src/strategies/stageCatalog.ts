@@ -1,4 +1,5 @@
 import type { ExchangeId } from "../domain/types.js";
+import { STRATEGY_IDS } from "./ids.js";
 
 export interface StrategyStageDefinition {
   phase: string;
@@ -12,6 +13,10 @@ export interface StrategyStageCatalog {
   name: string;
   aliases: string[];
   strategyIds: string[];
+  watchingSections: Array<{
+    phase: string;
+    title: string;
+  }>;
   stages: StrategyStageDefinition[];
 }
 
@@ -21,8 +26,15 @@ const newListingStageCatalog: StrategyStageCatalog = {
   name: "Bybit New Listing Short (FINAL)",
   aliases: ["new-listing", "listing", "bybit-listing", "vfinal"],
   strategyIds: [
-    "bybit:new-listing:red4h-hivol:v2",
-    "bybit:new-listing:s7-pumpdump:v2",
+    STRATEGY_IDS.bybit.newListing.red4hHiVol,
+    STRATEGY_IDS.bybit.newListing.s7PumpDump,
+  ],
+  watchingSections: [
+    { phase: "WATCHING", title: "WATCHING" },
+    { phase: "READY_LEG1", title: "LEG1" },
+    { phase: "READY_LEG2", title: "LEG2" },
+    { phase: "READY_S7", title: "S7" },
+    { phase: "CLOSED", title: "CLOSED" },
   ],
   stages: [
     { phase: "WATCHING", status: "watching", summary: "Tracking listing and waiting for 4h/8h checkpoints." },
@@ -38,7 +50,30 @@ const newListingStageCatalog: StrategyStageCatalog = {
   ],
 };
 
-const catalogs: StrategyStageCatalog[] = [newListingStageCatalog];
+const fundingRuleIStageCatalog: StrategyStageCatalog = {
+  key: "bybit-funding-rule-i-v7",
+  exchange: "bybit",
+  name: "Bybit Funding Rule I v7",
+  aliases: ["funding", "funding-v7", "rule-i"],
+  strategyIds: [STRATEGY_IDS.bybit.funding.ruleI],
+  watchingSections: [
+    { phase: "WATCHING", title: "WATCHING" },
+    { phase: "READY", title: "READY" },
+    { phase: "HOLDING", title: "HOLDING" },
+    { phase: "READY_CLOSE", title: "CLOSE" },
+    { phase: "CLOSED", title: "CLOSED" },
+  ],
+  stages: [
+    { phase: "WATCHING", status: "watching", summary: "Extreme funding episode detected; waiting for normalization." },
+    { phase: "READY", status: "ready", summary: "Rule I matched and short entry is ready now." },
+    { phase: "HOLDING", status: "holding", summary: "Entry assumed filled; fixed 8h hold is active." },
+    { phase: "READY_CLOSE", status: "ready", summary: "8h hold finished; close short now." },
+    { phase: "CLOSED", status: "closed", summary: "Funding trade lifecycle completed." },
+    { phase: "SKIPPED", status: "skipped", summary: "Normalization observed but Rule I conditions failed." },
+  ],
+};
+
+const catalogs: StrategyStageCatalog[] = [newListingStageCatalog, fundingRuleIStageCatalog];
 
 function normalizeStrategyToken(token: string): string {
   return token.trim().toLowerCase();

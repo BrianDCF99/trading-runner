@@ -595,6 +595,8 @@ export class SupabaseStore {
       "HOLDING_LEG1",
       "HOLDING_LEG1_LEG2",
       "HOLDING_S7",
+      "READY",
+      "HOLDING",
       "READY_CLOSE",
       "CLOSED",
     ];

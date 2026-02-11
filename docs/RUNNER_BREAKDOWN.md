@@ -163,34 +163,36 @@ If Supabase is not configured:
 
 ## 6) Strategy implementation details
 
-Core strategy code: `src/engine/bybitStrategies.ts`.
+Core strategy code:
 
-### 6.1 Funding short strategy (`bybit:funding-short:v1`)
+- new listing: `src/engine/bybitStrategies.ts`
+- funding v7: `src/strategies/funding/bybitFundingRuleI.ts`
+
+### 6.1 Funding Rule I strategy (`bybit:funding:rule-i:v7`)
 
 Plugin: `src/engine/plugins/bybitFundingPlugin.ts`
 
 Intent:
 
-- find instruments with negative funding pressure and staged normalization before short entry.
+- detect funding normalization events and apply Rule I filters before short entry.
 
 State model (in-memory tracker by symbol):
 
-- `WATCHING` -> `NORMALIZED` -> `DELAY_COMPLETE` -> `READY`
-- tracker fields include peak funding, timestamps, normalized reference price.
+- `WATCHING` -> `READY` -> `HOLDING` -> `READY_CLOSE` -> `CLOSED`
+- `SKIPPED` for normalized events that fail Rule I checks.
 
-Key thresholds:
+Rule I checks:
 
-- extreme threshold: funding <= `-0.5%` (`-0.005`)
-- required delay after normalization: `8h`
-- ready confirmation: current price below normalized price
+- extreme funding threshold: funding <= `-0.5%` (`-0.005`)
+- `pump_before_extreme < 3%`
+- `prev_signal_gap < 4h`
 
-Optional enrichment metrics (best effort):
+Lifecycle:
 
-- open interest trend (`getOpenInterest`)
-- volume spike (`getKlines`)
-- spread (`getOrderbook`)
-
-If these optional calls fail, scan continues; they only affect metadata/score detail.
+- `READY`: short entry window is active
+- `HOLDING`: entry window elapsed; hold clock running
+- `READY_CLOSE`: fixed 8h hold completed; close now
+- `CLOSED`: close window elapsed and lifecycle complete
 
 ### 6.2 New listing strategy suite (`bybit:new-listing-suite:v2`)
 

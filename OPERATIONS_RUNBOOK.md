@@ -123,7 +123,7 @@ Disable funding strategy:
 ```sql
 update public.strategy_configs
 set enabled = false
-where strategy_id = 'bybit:funding-short:v1';
+where strategy_id in ('bybit:funding-suite:v7', 'bybit:funding:rule-i:v7');
 ```
 
 Disable only RED new-listing variant:
@@ -146,7 +146,12 @@ Enable funding later (expansion):
 
 ```sql
 insert into public.strategy_configs (strategy_id, exchange, strategy_name, enabled, settings)
-values ('bybit:funding-short:v1', 'bybit', 'Funding Short', true, '{}'::jsonb)
+values ('bybit:funding-suite:v7', 'bybit', 'Funding Suite v7', true, '{}'::jsonb)
+on conflict (strategy_id) do update
+set enabled = true, updated_at = now();
+
+insert into public.strategy_configs (strategy_id, exchange, strategy_name, enabled, settings)
+values ('bybit:funding:rule-i:v7', 'bybit', 'Funding Rule I v7', true, '{}'::jsonb)
 on conflict (strategy_id) do update
 set enabled = true, updated_at = now();
 ```

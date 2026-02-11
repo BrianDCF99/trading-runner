@@ -13,5 +13,8 @@ export interface StrategyPlugin {
   exchange: ExchangeId;
   description: string;
   strategyIds?: string[];
+  trackerStateKey?: string;
+  hydrateTrackerState?(snapshot: unknown): void;
+  getTrackerStateSnapshot?(): Record<string, unknown>;
   run(ctx: StrategyContext): Promise<NormalizedSetup[]>;
 }

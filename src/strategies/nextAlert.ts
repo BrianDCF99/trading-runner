@@ -1,4 +1,5 @@
 import type { ActiveTrackedSetup } from "../storage/supabaseStore.js";
+import { isBybitFundingStrategyId, isBybitNewListingStrategyId } from "./ids.js";
 
 function readNumber(payload: Record<string, unknown>, key: string): number | null {
   const value = payload[key];
@@ -21,10 +22,11 @@ function formatWhen(targetMs: number, nowMs: number): string {
 }
 
 function isNewListingStrategy(strategyId: string): boolean {
-  return (
-    strategyId === "bybit:new-listing:red4h-hivol:v2" ||
-    strategyId === "bybit:new-listing:s7-pumpdump:v2"
-  );
+  return isBybitNewListingStrategyId(strategyId);
+}
+
+function isFundingStrategy(strategyId: string): boolean {
+  return isBybitFundingStrategyId(strategyId);
 }
 
 function resolveNewListingNextAlert(setup: ActiveTrackedSetup, nowMs: number): string {
@@ -69,6 +71,17 @@ export function resolveNextAlertLabel(setup: ActiveTrackedSetup, nowMs = Date.no
   if (isNewListingStrategy(setup.strategyId)) {
     return resolveNewListingNextAlert(setup, nowMs);
   }
+  if (isFundingStrategy(setup.strategyId)) {
+    const closeDueAt = readNumber(setup.payload, "closeDueAt");
+    if (setup.phase === "READY") return "entry alert active now";
+    if (setup.phase === "HOLDING" && closeDueAt !== null) {
+      return `8h close checkpoint ${formatWhen(closeDueAt, nowMs)}`;
+    }
+    if (setup.phase === "READY_CLOSE") return "close alert active now";
+    if (setup.phase === "CLOSED") return "none (closed)";
+    if (setup.phase === "SKIPPED") return "none (disqualified)";
+    return "normalization watch active";
+  }
   return "unknown";
 }
 
@@ -112,6 +125,17 @@ function resolveNewListingCheckpointForWatching(setup: ActiveTrackedSetup, nowMs
 export function resolveWatchingCheckpointLabel(setup: ActiveTrackedSetup, nowMs = Date.now()): string {
   if (isNewListingStrategy(setup.strategyId)) {
     return resolveNewListingCheckpointForWatching(setup, nowMs);
+  }
+  if (isFundingStrategy(setup.strategyId)) {
+    const closeDueAt = readNumber(setup.payload, "closeDueAt");
+    if (setup.phase === "READY") return "entry checkpoint due now";
+    if (setup.phase === "HOLDING" && closeDueAt !== null) {
+      return `8h close checkpoint ${formatWhen(closeDueAt, nowMs)}`;
+    }
+    if (setup.phase === "READY_CLOSE") return "8h close checkpoint due now";
+    if (setup.phase === "CLOSED") return "closed";
+    if (setup.phase === "SKIPPED") return "disqualified";
+    return "normalization checkpoint live";
   }
   return "unknown checkpoint";
 }

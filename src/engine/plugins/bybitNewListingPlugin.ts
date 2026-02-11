@@ -1,12 +1,11 @@
 import type { NormalizedSetup } from "../../domain/types.js";
-import { screenNewListings } from "../bybitStrategies.js";
+import {
+  getStrategyTrackerSnapshot,
+  hydrateStrategyTrackers,
+  screenNewListings,
+} from "../bybitStrategies.js";
+import { STRATEGY_IDS } from "../../strategies/ids.js";
 import type { StrategyContext, StrategyPlugin } from "../types.js";
-
-const LISTING_STRATEGY_IDS = {
-  suite: "bybit:new-listing-suite:v2",
-  red4hHiVol: "bybit:new-listing:red4h-hivol:v2",
-  s7PumpDump: "bybit:new-listing:s7-pumpdump:v2",
-} as const;
 
 function strategyName(strategy: string): string {
   if (strategy === "RED4H_HIVOL") return "New Listing Red4h+HiVol";
@@ -14,19 +13,28 @@ function strategyName(strategy: string): string {
 }
 
 function strategyId(strategy: string): string {
-  if (strategy === "RED4H_HIVOL") return LISTING_STRATEGY_IDS.red4hHiVol;
-  return LISTING_STRATEGY_IDS.s7PumpDump;
+  if (strategy === "RED4H_HIVOL") return STRATEGY_IDS.bybit.newListing.red4hHiVol;
+  return STRATEGY_IDS.bybit.newListing.s7PumpDump;
 }
 
 export class BybitNewListingPlugin implements StrategyPlugin {
-  id = LISTING_STRATEGY_IDS.suite;
+  id = STRATEGY_IDS.bybit.newListing.suite;
   exchange = "bybit" as const;
   description = "Bybit new listing Portfolio B v2 (Red4h+HiVol + S7 PumpDump, SI-C)";
+  trackerStateKey = "bybit:new-listing:v2:trackers";
   strategyIds = [
-    LISTING_STRATEGY_IDS.suite,
-    LISTING_STRATEGY_IDS.red4hHiVol,
-    LISTING_STRATEGY_IDS.s7PumpDump,
+    STRATEGY_IDS.bybit.newListing.suite,
+    STRATEGY_IDS.bybit.newListing.red4hHiVol,
+    STRATEGY_IDS.bybit.newListing.s7PumpDump,
   ];
+
+  hydrateTrackerState(snapshot: unknown): void {
+    hydrateStrategyTrackers(snapshot);
+  }
+
+  getTrackerStateSnapshot(): Record<string, unknown> {
+    return getStrategyTrackerSnapshot();
+  }
 
   async run(ctx: StrategyContext): Promise<NormalizedSetup[]> {
     const raw = await screenNewListings(ctx.tickers, ctx.instruments);

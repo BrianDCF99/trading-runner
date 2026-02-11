@@ -1,14 +1,11 @@
 import {
   getKlines,
   getLongShortRatio,
-  getOpenInterest,
-  getOrderbook,
   type InstrumentInfo,
   type KlineRecord,
   type TickerData,
 } from "../exchanges/bybitClient.js";
 
-export type FundingPhase = "WATCHING" | "NORMALIZED" | "DELAY_COMPLETE" | "READY" | "SKIPPED";
 export type ListingStrategy = "RED4H_HIVOL" | "S7_PUMPDUMP";
 export type ListingPhase =
   | "WATCHING"
@@ -20,34 +17,6 @@ export type ListingPhase =
   | "READY_CLOSE"
   | "HOLDING_S7"
   | "SKIPPED";
-
-export interface FundingSetup {
-  symbol: string;
-  direction: "SHORT";
-  phase: FundingPhase;
-  fundingRate: number;
-  fundingRatePct: string;
-  fundingInterval: number;
-  peakFundingRate: number;
-  extremeDetectedAt: number;
-  normalizedAt: number | null;
-  normalizedPrice: number | null;
-  delayEndTime: number | null;
-  hoursUntilEntry: number;
-  price: number;
-  priceConfirmed: boolean;
-  change24h: number;
-  oiChange: number;
-  volumeSpike: number;
-  spread: number;
-  score: number;
-  requirements: { label: string; met: boolean }[];
-  leverage: number;
-  notional: number;
-  margin: number;
-  holdHours: number;
-  tpPct: number;
-}
 
 export interface ListingSetup {
   symbol: string;
@@ -79,14 +48,6 @@ export interface ListingSetup {
   addMargin: number | null;
 }
 
-interface FundingTracker {
-  phase: FundingPhase;
-  peakRate: number;
-  extremeDetectedAt: number;
-  normalizedAt: number | null;
-  normalizedPrice: number | null;
-}
-
 type ListingPositionMode = "NONE" | "SIGNAL1_LEG1_OPEN" | "SIGNAL1_LEG2_OPEN" | "SIGNAL2_OPEN" | "CLOSED";
 
 interface ListingPositionState {
@@ -108,17 +69,7 @@ interface HourlyCandle {
   turnover: number;
 }
 
-const fundingTrackers: Record<string, FundingTracker> = {};
 const listingPositions: Record<string, ListingPositionState> = {};
-
-const FUNDING_EXTREME_THRESHOLD = -0.005;
-const FUNDING_DELAY_HOURS = 8;
-const FUNDING_DELAY_MS = FUNDING_DELAY_HOURS * 60 * 60 * 1000;
-const SHORT_HOLD_HOURS = 30;
-const SHORT_LEVERAGE = 7;
-const SHORT_NOTIONAL = 21000;
-const SHORT_MARGIN = 3000;
-const SHORT_TP_PCT = 25;
 
 const NEW_LISTING_WATCH_WINDOW_MS = 21 * 24 * 60 * 60 * 1000;
 const NEW_LISTING_MAX_HOLD_HOURS = 14 * 24;
@@ -277,185 +228,6 @@ async function getLongShortRatioAt4h(symbol: string, launchMs: number): Promise<
   } catch {
     return null;
   }
-}
-
-export async function screenFundingShorts(tickers: TickerData[], instruments: InstrumentInfo[]): Promise<FundingSetup[]> {
-  const now = Date.now();
-  const intervalMap: Record<string, number> = {};
-  for (const inst of instruments) intervalMap[inst.symbol] = inst.fundingInterval || 480;
-
-  const setups: FundingSetup[] = [];
-  const candidates = tickers.filter((t) => Number.parseFloat(t.fundingRate) <= -0.001);
-
-  for (const t of candidates) {
-    const rate = Number.parseFloat(t.fundingRate);
-    const fundingInterval = intervalMap[t.symbol] || 480;
-    const price = Number.parseFloat(t.lastPrice);
-    const change24h = Number.parseFloat(t.price24hPcnt) * 100;
-
-    let tracker = fundingTrackers[t.symbol];
-    if (!tracker) {
-      tracker = {
-        phase: "WATCHING",
-        peakRate: 0,
-        extremeDetectedAt: 0,
-        normalizedAt: null,
-        normalizedPrice: null,
-      };
-      fundingTrackers[t.symbol] = tracker;
-    }
-
-    if (rate <= FUNDING_EXTREME_THRESHOLD) {
-      if (tracker.phase === "WATCHING" || tracker.extremeDetectedAt === 0) {
-        tracker.extremeDetectedAt = now;
-      }
-      tracker.phase = "WATCHING";
-      tracker.peakRate = Math.min(tracker.peakRate, rate);
-      tracker.normalizedAt = null;
-      tracker.normalizedPrice = null;
-    } else if (tracker.peakRate <= FUNDING_EXTREME_THRESHOLD && tracker.extremeDetectedAt > 0) {
-      if (tracker.phase === "WATCHING") {
-        tracker.phase = "NORMALIZED";
-        tracker.normalizedAt = now;
-        tracker.normalizedPrice = price;
-      }
-
-      if (tracker.phase === "NORMALIZED" && tracker.normalizedAt && now - tracker.normalizedAt >= FUNDING_DELAY_MS) {
-        tracker.phase = "DELAY_COMPLETE";
-      }
-
-      if (tracker.phase === "DELAY_COMPLETE" && tracker.normalizedPrice !== null && price < tracker.normalizedPrice) {
-        tracker.phase = "READY";
-      }
-    } else {
-      if (tracker.extremeDetectedAt > 0 && now - tracker.extremeDetectedAt > 72 * 60 * 60 * 1000) {
-        fundingTrackers[t.symbol] = {
-          phase: "WATCHING",
-          peakRate: 0,
-          extremeDetectedAt: 0,
-          normalizedAt: null,
-          normalizedPrice: null,
-        };
-      }
-      continue;
-    }
-
-    let hoursUntilEntry = 0;
-    if (tracker.phase === "WATCHING") {
-      hoursUntilEntry = FUNDING_DELAY_HOURS + 1;
-    } else if (tracker.phase === "NORMALIZED" && tracker.normalizedAt) {
-      hoursUntilEntry = Math.max(0, (FUNDING_DELAY_MS - (now - tracker.normalizedAt)) / (60 * 60 * 1000));
-    }
-
-    let oiChange = 0;
-    let volumeSpike = 1;
-    let spread = 0;
-
-    if (tracker.phase !== "WATCHING") {
-      try {
-        const oiData = await rateLimitedFetch(() => getOpenInterest(t.symbol, "1h", 25));
-        if (oiData.length >= 2) {
-          const latest = Number.parseFloat(oiData[0].openInterest);
-          const oldest = Number.parseFloat(oiData[oiData.length - 1].openInterest);
-          if (oldest > 0) oiChange = ((latest - oldest) / oldest) * 100;
-        }
-      } catch {
-        // optional metric
-      }
-
-      try {
-        const klines = await rateLimitedFetch(() => getKlines(t.symbol, "60", 25));
-        if (klines.length >= 2) {
-          const currentVolume = Number.parseFloat(klines[0].volume);
-          const avgVolume =
-            klines.slice(1).reduce((sum, k) => sum + Number.parseFloat(k.volume), 0) /
-            (klines.length - 1);
-          if (avgVolume > 0) volumeSpike = currentVolume / avgVolume;
-        }
-      } catch {
-        // optional metric
-      }
-
-      try {
-        const book = await rateLimitedFetch(() => getOrderbook(t.symbol, 1));
-        if (book.b.length > 0 && book.a.length > 0) {
-          const bid = Number.parseFloat(book.b[0][0]);
-          const ask = Number.parseFloat(book.a[0][0]);
-          if (ask > 0) spread = ((ask - bid) / ask) * 100;
-        }
-      } catch {
-        // optional metric
-      }
-    }
-
-    const priceConfirmed = tracker.normalizedPrice !== null ? price < tracker.normalizedPrice : false;
-
-    const requirements = [
-      {
-        label: `Funding hit <= -0.5% (peak ${(tracker.peakRate * 100).toFixed(2)}%)`,
-        met: tracker.peakRate <= FUNDING_EXTREME_THRESHOLD,
-      },
-      {
-        label: `Funding normalized (${(rate * 100).toFixed(2)}%)`,
-        met: tracker.phase !== "WATCHING",
-      },
-      {
-        label: `8h delay${tracker.normalizedAt ? ` (${((now - tracker.normalizedAt) / 3600000).toFixed(1)}h)` : ""}`,
-        met: tracker.phase === "DELAY_COMPLETE" || tracker.phase === "READY",
-      },
-      {
-        label: `Price below normalized${tracker.normalizedPrice ? ` ($${tracker.normalizedPrice.toFixed(4)})` : ""}`,
-        met: priceConfirmed,
-      },
-    ];
-
-    const score = Math.round((requirements.filter((r) => r.met).length / requirements.length) * 100);
-
-    setups.push({
-      symbol: t.symbol,
-      direction: "SHORT",
-      phase: tracker.phase,
-      fundingRate: rate,
-      fundingRatePct: `${(rate * 100).toFixed(2)}%`,
-      fundingInterval,
-      peakFundingRate: tracker.peakRate,
-      extremeDetectedAt: tracker.extremeDetectedAt,
-      normalizedAt: tracker.normalizedAt,
-      normalizedPrice: tracker.normalizedPrice,
-      delayEndTime: tracker.normalizedAt ? tracker.normalizedAt + FUNDING_DELAY_MS : null,
-      hoursUntilEntry,
-      price,
-      priceConfirmed,
-      change24h,
-      oiChange,
-      volumeSpike,
-      spread,
-      score,
-      requirements,
-      leverage: SHORT_LEVERAGE,
-      notional: SHORT_NOTIONAL,
-      margin: SHORT_MARGIN,
-      holdHours: SHORT_HOLD_HOURS,
-      tpPct: SHORT_TP_PCT,
-    });
-  }
-
-  const phaseOrder: Record<FundingPhase, number> = {
-    READY: 0,
-    DELAY_COMPLETE: 1,
-    NORMALIZED: 2,
-    WATCHING: 3,
-    SKIPPED: 4,
-  };
-
-  setups.sort((a, b) => {
-    const pa = phaseOrder[a.phase] ?? 99;
-    const pb = phaseOrder[b.phase] ?? 99;
-    if (pa !== pb) return pa - pb;
-    return b.score - a.score;
-  });
-
-  return setups;
 }
 
 function buildListingSetup(input: {
@@ -1102,7 +874,6 @@ export function markListingEntered(symbol: string): void {
 }
 
 export function resetStrategyTrackers(): void {
-  Object.keys(fundingTrackers).forEach((key) => delete fundingTrackers[key]);
   Object.keys(listingPositions).forEach((key) => delete listingPositions[key]);
 }
 
@@ -1111,22 +882,8 @@ export function hydrateStrategyTrackers(snapshot: unknown): void {
   if (!snapshot || typeof snapshot !== "object") return;
 
   const input = snapshot as {
-    fundingTrackers?: Record<string, FundingTracker>;
     listingPositions?: Record<string, ListingPositionState>;
   };
-
-  if (input.fundingTrackers && typeof input.fundingTrackers === "object") {
-    for (const [symbol, state] of Object.entries(input.fundingTrackers)) {
-      if (!state || typeof state !== "object") continue;
-      fundingTrackers[symbol] = {
-        phase: (state.phase as FundingPhase) ?? "WATCHING",
-        peakRate: parseNumber(state.peakRate),
-        extremeDetectedAt: parseNumber(state.extremeDetectedAt),
-        normalizedAt: state.normalizedAt === null ? null : parseNumber(state.normalizedAt),
-        normalizedPrice: state.normalizedPrice === null ? null : parseNumber(state.normalizedPrice),
-      };
-    }
-  }
 
   if (input.listingPositions && typeof input.listingPositions === "object") {
     for (const [symbol, state] of Object.entries(input.listingPositions)) {
@@ -1167,7 +924,6 @@ export function getStrategyTrackerSnapshot(): Record<string, unknown> {
   }
 
   return {
-    fundingTrackers,
     listingPositions,
   };
 }

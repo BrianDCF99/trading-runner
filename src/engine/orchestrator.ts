@@ -3,7 +3,6 @@ import type { ExistingSetupState, MarketStateRow, NormalizedSetup, ScanRunInput 
 import type { StrategyPlugin } from "./types.js";
 import { logger } from "../lib/logger.js";
 import { SupabaseStore } from "../storage/supabaseStore.js";
-import { getStrategyTrackerSnapshot, hydrateStrategyTrackers } from "./bybitStrategies.js";
 
 export interface ReadyNotification {
   setup: NormalizedSetup;
@@ -132,7 +131,6 @@ export function buildSetupEvents(
 
 export class StrategyOrchestrator {
   private trackerStateHydrated = false;
-  private readonly trackerStateKey = "bybit:strategy-trackers:v1";
 
   constructor(
     private readonly plugins: StrategyPlugin[],
@@ -141,9 +139,30 @@ export class StrategyOrchestrator {
     private readonly exchange: "bybit" | "binance" | "okx"
   ) {}
 
+  private async hydratePluginTrackers(plugins: StrategyPlugin[]): Promise<void> {
+    for (const plugin of plugins) {
+      if (!plugin.trackerStateKey || !plugin.hydrateTrackerState) continue;
+      const snapshot = await this.store.getTrackerState(this.exchange, plugin.trackerStateKey);
+      if (!snapshot) continue;
+      plugin.hydrateTrackerState(snapshot);
+    }
+  }
+
+  private async persistPluginTrackers(plugins: StrategyPlugin[]): Promise<void> {
+    for (const plugin of plugins) {
+      if (!plugin.trackerStateKey || !plugin.getTrackerStateSnapshot) continue;
+      await this.store.upsertTrackerState(
+        this.exchange,
+        plugin.trackerStateKey,
+        plugin.getTrackerStateSnapshot()
+      );
+    }
+  }
+
   async runCycle(): Promise<CycleResult> {
     const startedAtMs = Date.now();
     const startedAtIso = new Date(startedAtMs).toISOString();
+    const applicablePlugins = this.plugins.filter((p) => p.exchange === this.exchange);
 
     try {
       if (this.exchange !== "bybit") {
@@ -151,17 +170,13 @@ export class StrategyOrchestrator {
       }
 
       if (!this.trackerStateHydrated) {
-        const snapshot = await this.store.getTrackerState(this.exchange, this.trackerStateKey);
-        if (snapshot) {
-          hydrateStrategyTrackers(snapshot);
-        }
+        await this.hydratePluginTrackers(applicablePlugins);
         this.trackerStateHydrated = true;
       }
 
       const [tickers, instruments] = await Promise.all([getTickers(), getAllInstruments()]);
 
       const strategyConfig = await this.store.getStrategyConfig(this.exchange);
-      const applicablePlugins = this.plugins.filter((p) => p.exchange === this.exchange);
       const runnablePlugins = applicablePlugins.filter((plugin) => {
         if (!strategyConfig || !strategyConfig.hasConfig) return true;
         const ids = resolvePluginStrategyIds(plugin);
@@ -252,7 +267,7 @@ export class StrategyOrchestrator {
       };
 
       await this.store.recordScanRun(run);
-      await this.store.upsertTrackerState(this.exchange, this.trackerStateKey, getStrategyTrackerSnapshot());
+      await this.persistPluginTrackers(applicablePlugins);
 
       logger.info("Scan cycle completed", {
         exchange: this.exchange,
@@ -286,7 +301,7 @@ export class StrategyOrchestrator {
       };
 
       await this.store.recordScanRun(run);
-      await this.store.upsertTrackerState(this.exchange, this.trackerStateKey, getStrategyTrackerSnapshot());
+      await this.persistPluginTrackers(applicablePlugins);
       logger.error("Scan cycle failed", { exchange: this.exchange, error: message });
       throw err;
     }

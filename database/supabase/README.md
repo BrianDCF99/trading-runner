@@ -111,7 +111,7 @@ Strategy enable/disable is controlled in `strategy_configs`.
 Examples:
 
 ```sql
-update public.strategy_configs set enabled = false where strategy_id = 'bybit:funding-short:v1';
+update public.strategy_configs set enabled = false where strategy_id = 'bybit:funding:rule-i:v7';
 update public.strategy_configs set enabled = false where strategy_id = 'bybit:new-listing:red4h-hivol:v2';
 update public.strategy_configs set enabled = false where strategy_id = 'bybit:new-listing:s7-pumpdump:v2';
 ```
