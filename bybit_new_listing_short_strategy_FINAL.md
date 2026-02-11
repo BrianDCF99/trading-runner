@@ -198,29 +198,36 @@ HOUR 0:  New Bybit perp listing appears
          → Record listing price (first candle open)
          → Start watching
 
-HOUR 1:  First candle closes
+HOUR 1:  First candle closes (Checked at hour 4)
          → Record turnover_1h
-         → If turnover < $1M → STOP, no trade possible
+         → If turnover < $1M → No LEGS trade possible          
 
 HOUR 4:  Check price
+         → Use turnover_1h recorded from first candle close
          → Calculate ret_4h = (price_4h - listing_price) / listing_price
          → Calculate max_pump_4h = (max_high_0to4h - listing_price) / listing_price
-         → AVOIDANCE: skip if max_pump_4h > 50%
-         → SIGNAL 1: if ret_4h < 0 AND turnover_1h > $1M
+         → AVOIDANCE (LEGS): skip LEGS if max_pump_4h > 50%
+         → LEGS SIGNAL: if ret_4h < 0 AND turnover_1h > $1M
            → ENTER LEG 1 (per phase sizing table)
-         → Note max_pump_4h for S7 check later
+         → If LEGS conditions fail:
+           → Keep token in WATCHING for S7 at hour 8
+         → Note max_pump_4h for S7 check at hour 8
 
 HOUR 8:  Two checks:
 
-         1. SCALE-IN (Phase 3+ only, if Leg 1 is open):
+         1. SCALE-IN (only if Leg 1 is open):
             → Calculate ret_8h = (price_8h - listing_price) / listing_price
             → If ret_8h < -10% → ENTER LEG 2
             → If ret_8h ≥ -10% → hold Leg 1 only
 
-         2. S7 CHECK (if NO position open on this token):
+         2. S7 CHECK (only if NO position is open on this token):
             → AVOIDANCE: skip if max_pump_8h > 50%
             → If max_pump_4h > 15% AND ret_8h < 0
               → ENTER S7 POSITION
+
+MUTUAL EXCLUSION:
+         → If token entered LEGS path (Leg 1 open), S7 is not allowed
+         → If S7 position is open, LEGS entries are not allowed
 
 HOUR 8+: Do nothing. Hold.
 

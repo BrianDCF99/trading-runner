@@ -1,4 +1,5 @@
 import { config } from "../config/env.js";
+import { formatPacificDateTime } from "./time.js";
 
 type Level = "debug" | "info" | "warn" | "error";
 
@@ -15,7 +16,7 @@ function shouldLog(level: Level): boolean {
 
 function write(level: Level, message: string, meta?: unknown): void {
   if (!shouldLog(level)) return;
-  const ts = new Date().toISOString();
+  const ts = formatPacificDateTime(new Date());
   if (meta === undefined) {
     console.log(`[${ts}] [${level.toUpperCase()}] ${message}`);
     return;

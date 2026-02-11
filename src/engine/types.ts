@@ -1,5 +1,5 @@
 import type { InstrumentInfo, TickerData } from "../exchanges/bybitClient.js";
-import type { ExchangeId, NormalizedSignal } from "../domain/types.js";
+import type { ExchangeId, NormalizedSetup } from "../domain/types.js";
 
 export interface StrategyContext {
   exchange: ExchangeId;
@@ -13,5 +13,5 @@ export interface StrategyPlugin {
   exchange: ExchangeId;
   description: string;
   strategyIds?: string[];
-  run(ctx: StrategyContext): Promise<NormalizedSignal[]>;
+  run(ctx: StrategyContext): Promise<NormalizedSetup[]>;
 }

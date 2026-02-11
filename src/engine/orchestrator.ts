@@ -1,17 +1,23 @@
 import { getAllInstruments, getTickers } from "../exchanges/bybitClient.js";
-import type { ExistingSignalState, MarketStateRow, NormalizedSignal, ScanRunInput } from "../domain/types.js";
+import type { ExistingSetupState, MarketStateRow, NormalizedSetup, ScanRunInput } from "../domain/types.js";
 import type { StrategyPlugin } from "./types.js";
 import { logger } from "../lib/logger.js";
 import { SupabaseStore } from "../storage/supabaseStore.js";
+import { getStrategyTrackerSnapshot, hydrateStrategyTrackers } from "./bybitStrategies.js";
 
 export interface ReadyNotification {
-  signal: NormalizedSignal;
+  setup: NormalizedSetup;
   reason: "NEW_READY" | "BECAME_READY";
 }
 
+export interface NewListingNotification {
+  setup: NormalizedSetup;
+}
+
 interface CycleResult {
-  signals: NormalizedSignal[];
+  setups: NormalizedSetup[];
   readyNotifications: ReadyNotification[];
+  newListingNotifications: NewListingNotification[];
   run: ScanRunInput;
 }
 
@@ -24,101 +30,110 @@ function hasConfiguredEntry(strategyConfig: { enabledIds: Set<string>; disabledI
   return strategyConfig.enabledIds.has(id) || strategyConfig.disabledIds.has(id);
 }
 
-function isSignalEnabledForPlugin(
+function isSetupEnabledForPlugin(
   strategyConfig: { enabledIds: Set<string>; disabledIds: Set<string> },
   plugin: StrategyPlugin,
-  signal: NormalizedSignal
+  setup: NormalizedSetup
 ): boolean {
   const pluginStrategyIds = resolvePluginStrategyIds(plugin);
   const pluginConfigured = pluginStrategyIds.some((id) => hasConfiguredEntry(strategyConfig, id));
 
   if (!pluginConfigured) return true;
-  if (strategyConfig.disabledIds.has(signal.strategyId)) return false;
-  if (strategyConfig.enabledIds.has(signal.strategyId)) return true;
+  if (strategyConfig.disabledIds.has(setup.strategyId)) return false;
+  if (strategyConfig.enabledIds.has(setup.strategyId)) return true;
   if (strategyConfig.enabledIds.has(plugin.id)) return true;
   return false;
 }
 
-function buildSignalEvents(
+export function buildSetupEvents(
   exchange: string,
-  current: NormalizedSignal[],
-  existingMap: Map<string, ExistingSignalState>
+  current: NormalizedSetup[],
+  existingMap: Map<string, ExistingSetupState>
 ): {
   events: Array<{
     exchange: string;
-    signalKey: string;
+    setupKey: string;
     strategyId: string;
     eventType: "NEW" | "PHASE_CHANGE" | "READY";
     message: string;
     payload?: Record<string, unknown>;
   }>;
   readyNotifications: ReadyNotification[];
+  newListingNotifications: NewListingNotification[];
 } {
   const events: Array<{
     exchange: string;
-    signalKey: string;
+    setupKey: string;
     strategyId: string;
     eventType: "NEW" | "PHASE_CHANGE" | "READY";
     message: string;
     payload?: Record<string, unknown>;
   }> = [];
   const readyNotifications: ReadyNotification[] = [];
+  const newListingNotifications: NewListingNotification[] = [];
 
-  for (const signal of current) {
-    const prev = existingMap.get(signal.key);
+  for (const setup of current) {
+    const prev = existingMap.get(setup.key);
 
     if (!prev) {
       events.push({
         exchange,
-        signalKey: signal.key,
-        strategyId: signal.strategyId,
+        setupKey: setup.key,
+        strategyId: setup.strategyId,
         eventType: "NEW",
-        message: `New signal ${signal.symbol} (${signal.strategyName}) phase=${signal.phase}`,
-        payload: signal.payload,
+        message: `New setup ${setup.symbol} (${setup.strategyName}) phase=${setup.phase}`,
+        payload: setup.payload,
       });
 
-      if (signal.isReady) {
+      if (setup.isReady) {
         events.push({
           exchange,
-          signalKey: signal.key,
-          strategyId: signal.strategyId,
+          setupKey: setup.key,
+          strategyId: setup.strategyId,
           eventType: "READY",
-          message: `Signal READY ${signal.symbol} (${signal.strategyName})`,
-          payload: signal.payload,
+          message: `Setup READY ${setup.symbol} (${setup.strategyName})`,
+          payload: setup.payload,
         });
-        readyNotifications.push({ signal, reason: "NEW_READY" });
+        readyNotifications.push({ setup, reason: "NEW_READY" });
+      }
+
+      if (setup.phase === "WATCHING" && setup.strategyId.startsWith("bybit:new-listing:")) {
+        newListingNotifications.push({ setup });
       }
       continue;
     }
 
-    if (prev.phase !== signal.phase) {
+    if (prev.phase !== setup.phase) {
       events.push({
         exchange,
-        signalKey: signal.key,
-        strategyId: signal.strategyId,
+        setupKey: setup.key,
+        strategyId: setup.strategyId,
         eventType: "PHASE_CHANGE",
-        message: `Signal phase changed ${signal.symbol} ${prev.phase} -> ${signal.phase}`,
-        payload: signal.payload,
+        message: `Setup phase changed ${setup.symbol} ${prev.phase} -> ${setup.phase}`,
+        payload: setup.payload,
       });
     }
 
-    if (!prev.is_ready && signal.isReady) {
+    if (!prev.is_ready && setup.isReady) {
       events.push({
         exchange,
-        signalKey: signal.key,
-        strategyId: signal.strategyId,
+        setupKey: setup.key,
+        strategyId: setup.strategyId,
         eventType: "READY",
-        message: `Signal became READY ${signal.symbol} (${signal.strategyName})`,
-        payload: signal.payload,
+        message: `Setup became READY ${setup.symbol} (${setup.strategyName})`,
+        payload: setup.payload,
       });
-      readyNotifications.push({ signal, reason: "BECAME_READY" });
+      readyNotifications.push({ setup, reason: "BECAME_READY" });
     }
   }
 
-  return { events, readyNotifications };
+  return { events, readyNotifications, newListingNotifications };
 }
 
 export class StrategyOrchestrator {
+  private trackerStateHydrated = false;
+  private readonly trackerStateKey = "bybit:strategy-trackers:v1";
+
   constructor(
     private readonly plugins: StrategyPlugin[],
     private readonly store: SupabaseStore,
@@ -135,6 +150,14 @@ export class StrategyOrchestrator {
         throw new Error(`Exchange ${this.exchange} is not implemented yet`);
       }
 
+      if (!this.trackerStateHydrated) {
+        const snapshot = await this.store.getTrackerState(this.exchange, this.trackerStateKey);
+        if (snapshot) {
+          hydrateStrategyTrackers(snapshot);
+        }
+        this.trackerStateHydrated = true;
+      }
+
       const [tickers, instruments] = await Promise.all([getTickers(), getAllInstruments()]);
 
       const strategyConfig = await this.store.getStrategyConfig(this.exchange);
@@ -143,8 +166,7 @@ export class StrategyOrchestrator {
         if (!strategyConfig || !strategyConfig.hasConfig) return true;
         const ids = resolvePluginStrategyIds(plugin);
         const hasEnabled = ids.some((id) => strategyConfig.enabledIds.has(id));
-        const hasConfigured = ids.some((id) => hasConfiguredEntry(strategyConfig, id));
-        return hasEnabled || !hasConfigured;
+        return hasEnabled;
       });
 
       const outputs = await Promise.all(
@@ -158,28 +180,32 @@ export class StrategyOrchestrator {
 
           if (!strategyConfig || !strategyConfig.hasConfig) return rows;
 
-          return rows.filter((signal) => isSignalEnabledForPlugin(strategyConfig, plugin, signal));
+          return rows.filter((setup) => isSetupEnabledForPlugin(strategyConfig, plugin, setup));
         })
       );
 
-      const signalMap = new Map<string, NormalizedSignal>();
+      const setupMap = new Map<string, NormalizedSetup>();
       for (const collection of outputs) {
-        for (const signal of collection) {
-          signalMap.set(signal.key, signal);
+        for (const setup of collection) {
+          setupMap.set(setup.key, setup);
         }
       }
 
-      const signals = Array.from(signalMap.values());
-      const readyCount = signals.filter((s) => s.isReady).length;
-      const signalKeys = signals.map((s) => s.key);
+      const setups = Array.from(setupMap.values());
+      const readySetupCount = setups.filter((s) => s.isReady).length;
+      const setupKeys = setups.map((s) => s.key);
 
-      const existingSignals = await this.store.getExistingSignals(signalKeys);
-      const { events, readyNotifications } = buildSignalEvents(this.exchange, signals, existingSignals);
+      const existingSetups = await this.store.getExistingSetups(setupKeys);
+      const { events, readyNotifications, newListingNotifications } = buildSetupEvents(
+        this.exchange,
+        setups,
+        existingSetups
+      );
 
       const seenAtIso = new Date().toISOString();
-      await this.store.upsertSignals(signals, seenAtIso);
-      await this.store.deactivateMissingSignals(this.exchange, signalKeys);
-      await this.store.insertSignalEvents(events);
+      await this.store.upsertSetups(setups, seenAtIso);
+      await this.store.deactivateMissingSetups(this.exchange, setupKeys);
+      await this.store.insertSetupEvents(events);
 
       const marketRows: MarketStateRow[] = tickers.map((t) => ({
         exchange: this.exchange,
@@ -199,8 +225,8 @@ export class StrategyOrchestrator {
         runnerName: this.runnerName,
         status: "ok",
         meta: {
-          signalCount: signals.length,
-          readyCount,
+          setupCount: setups.length,
+          readySetupCount,
           tickerCount: tickers.length,
           pluginCount: runnablePlugins.length,
           enabledStrategyCount: strategyConfig?.hasConfig ? strategyConfig.enabledIds.size : 0,
@@ -215,8 +241,8 @@ export class StrategyOrchestrator {
         finishedAt: new Date(finishedAtMs).toISOString(),
         durationMs: finishedAtMs - startedAtMs,
         status: "ok",
-        signalCount: signals.length,
-        readyCount,
+        setupCount: setups.length,
+        readySetupCount,
         meta: {
           tickerCount: tickers.length,
           instrumentCount: instruments.length,
@@ -226,15 +252,16 @@ export class StrategyOrchestrator {
       };
 
       await this.store.recordScanRun(run);
+      await this.store.upsertTrackerState(this.exchange, this.trackerStateKey, getStrategyTrackerSnapshot());
 
       logger.info("Scan cycle completed", {
         exchange: this.exchange,
         durationMs: run.durationMs,
-        signalCount: run.signalCount,
-        readyCount: run.readyCount,
+        setupCount: run.setupCount,
+        readySetupCount: run.readySetupCount,
       });
 
-      return { signals, readyNotifications, run };
+      return { setups, readyNotifications, newListingNotifications, run };
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unknown cycle error";
       const finishedAtMs = Date.now();
@@ -254,11 +281,12 @@ export class StrategyOrchestrator {
         durationMs: finishedAtMs - startedAtMs,
         status: "error",
         error: message,
-        signalCount: 0,
-        readyCount: 0,
+        setupCount: 0,
+        readySetupCount: 0,
       };
 
       await this.store.recordScanRun(run);
+      await this.store.upsertTrackerState(this.exchange, this.trackerStateKey, getStrategyTrackerSnapshot());
       logger.error("Scan cycle failed", { exchange: this.exchange, error: message });
       throw err;
     }

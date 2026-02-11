@@ -12,11 +12,19 @@ Run in order:
 1. `database/supabase/migrations/001_init.sql`
 2. `database/supabase/migrations/002_policies.sql`
 3. `database/supabase/migrations/003_harden_read_policies_authenticated.sql`
-4. `database/supabase/scripts/seed.sql`
+4. `database/supabase/migrations/004_strategy_trackers.sql`
+5. `database/supabase/migrations/005_set_pacific_timezone.sql`
+6. `database/supabase/migrations/006_setup_execution_decisions.sql`
+7. `database/supabase/scripts/seed.sql`
+
+Migration `005_set_pacific_timezone.sql` sets database/session timezone defaults to `America/Los_Angeles` (PT).
 
 If you already ran `002_policies.sql` before this update, run only:
 
 1. `database/supabase/migrations/003_harden_read_policies_authenticated.sql`
+2. `database/supabase/migrations/004_strategy_trackers.sql`
+3. `database/supabase/migrations/005_set_pacific_timezone.sql`
+4. `database/supabase/migrations/006_setup_execution_decisions.sql`
 
 ## 3. Collect Keys
 
@@ -33,7 +41,7 @@ From Supabase project settings:
 Copy:
 
 ```bash
-cp apps/runner/.env.example apps/runner/.env
+cp .env.example .env
 ```
 
 Set:
@@ -47,7 +55,7 @@ Set:
 Copy:
 
 ```bash
-cp apps/web/.env.example apps/web/.env
+cp ../trading-web/.env.example ../trading-web/.env
 ```
 
 Set:
@@ -104,7 +112,8 @@ Examples:
 
 ```sql
 update public.strategy_configs set enabled = false where strategy_id = 'bybit:funding-short:v1';
-update public.strategy_configs set enabled = false where strategy_id = 'bybit:new-listing:red_12h:v1';
+update public.strategy_configs set enabled = false where strategy_id = 'bybit:new-listing:red4h-hivol:v2';
+update public.strategy_configs set enabled = false where strategy_id = 'bybit:new-listing:s7-pumpdump:v2';
 ```
 
 The runner supports both suite-level and variant-level toggles.

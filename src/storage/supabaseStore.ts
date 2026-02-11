@@ -1,20 +1,62 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type {
-  ExistingSignalState,
+  ExistingSetupState,
   MarketStateRow,
-  NormalizedSignal,
+  NormalizedSetup,
   RunnerStatusSnapshot,
   ScanRunInput,
 } from "../domain/types.js";
 import { logger } from "../lib/logger.js";
 
-interface SignalEventInput {
+interface SetupEventInput {
   exchange: string;
-  signalKey: string;
+  setupKey: string;
   strategyId: string;
   eventType: "NEW" | "PHASE_CHANGE" | "READY";
   message: string;
   payload?: Record<string, unknown>;
+}
+
+interface ExecutionDecisionDefaultInput {
+  decisionId: string;
+  exchange: string;
+  setupKey: string;
+  strategyId: string;
+  symbol: string;
+  phase: string;
+  runnerName: string;
+  decisionReason?: string;
+  telegramChatId?: string;
+  telegramMessageId?: number | null;
+}
+
+export interface PendingExecutionPrompt {
+  decisionId: string;
+  setup: NormalizedSetup;
+}
+
+export interface ActiveTrackedSetup {
+  key: string;
+  exchange: NormalizedSetup["exchange"];
+  strategyId: string;
+  strategyName: string;
+  symbol: string;
+  direction: "SHORT" | "LONG";
+  phase: string;
+  score: number;
+  isReady: boolean;
+  payload: Record<string, unknown>;
+  updatedAt: string;
+}
+
+export interface ChatPosition {
+  key: string;
+  symbol: string;
+  strategyId: string;
+  strategyName: string;
+  phase: string;
+  payload: Record<string, unknown>;
+  updatedAt: string;
 }
 
 export interface StrategyConfigSnapshot {
@@ -48,8 +90,8 @@ export class SupabaseStore {
       duration_ms: run.durationMs,
       status: run.status,
       error: run.error ?? null,
-      signal_count: run.signalCount,
-      ready_count: run.readyCount,
+      signal_count: run.setupCount,
+      ready_count: run.readySetupCount,
       meta: run.meta ?? {},
     });
 
@@ -80,8 +122,8 @@ export class SupabaseStore {
     if (error) logger.error("Failed to upsert engine status", error);
   }
 
-  async getExistingSignals(keys: string[]): Promise<Map<string, ExistingSignalState>> {
-    const map = new Map<string, ExistingSignalState>();
+  async getExistingSetups(keys: string[]): Promise<Map<string, ExistingSetupState>> {
+    const map = new Map<string, ExistingSetupState>();
     if (!this.client || keys.length === 0) return map;
 
     const { data, error } = await this.db
@@ -90,12 +132,12 @@ export class SupabaseStore {
       .in("signal_key", keys);
 
     if (error) {
-      logger.error("Failed to fetch existing signal state", error);
+      logger.error("Failed to fetch existing setup state", error);
       return map;
     }
 
     for (const row of data ?? []) {
-      map.set(row.signal_key, row as ExistingSignalState);
+      map.set(row.signal_key, row as ExistingSetupState);
     }
 
     return map;
@@ -131,10 +173,45 @@ export class SupabaseStore {
     };
   }
 
-  async upsertSignals(signals: NormalizedSignal[], seenAtIso: string): Promise<void> {
-    if (!this.client || signals.length === 0) return;
+  async getTrackerState(exchange: string, trackerKey: string): Promise<Record<string, unknown> | null> {
+    if (!this.client) return null;
 
-    const rows = signals.map((s) => ({
+    const { data, error } = await this.db
+      .from("strategy_trackers")
+      .select("state")
+      .eq("exchange", exchange)
+      .eq("tracker_key", trackerKey)
+      .maybeSingle();
+
+    if (error) {
+      logger.error("Failed to read strategy tracker state", error);
+      return null;
+    }
+
+    return (data?.state as Record<string, unknown> | null) ?? null;
+  }
+
+  async upsertTrackerState(exchange: string, trackerKey: string, state: Record<string, unknown>): Promise<void> {
+    if (!this.client) return;
+
+    const { error } = await this.db.from("strategy_trackers").upsert(
+      {
+        exchange,
+        tracker_key: trackerKey,
+        state,
+      },
+      { onConflict: "exchange,tracker_key" }
+    );
+
+    if (error) {
+      logger.error("Failed to upsert strategy tracker state", error);
+    }
+  }
+
+  async upsertSetups(setups: NormalizedSetup[], seenAtIso: string): Promise<void> {
+    if (!this.client || setups.length === 0) return;
+
+    const rows = setups.map((s) => ({
       signal_key: s.key,
       exchange: s.exchange,
       strategy_id: s.strategyId,
@@ -151,10 +228,10 @@ export class SupabaseStore {
     }));
 
     const { error } = await this.db.from("signals").upsert(rows, { onConflict: "signal_key" });
-    if (error) logger.error("Failed to upsert signals", error);
+    if (error) logger.error("Failed to upsert setups", error);
   }
 
-  async deactivateMissingSignals(exchange: string, activeSignalKeys: string[]): Promise<void> {
+  async deactivateMissingSetups(exchange: string, activeSetupKeys: string[]): Promise<void> {
     if (!this.client) return;
 
     const { data, error } = await this.db
@@ -164,11 +241,11 @@ export class SupabaseStore {
       .eq("active", true);
 
     if (error) {
-      logger.error("Failed to query active signals for deactivation", error);
+      logger.error("Failed to query active setups for deactivation", error);
       return;
     }
 
-    const activeSet = new Set(activeSignalKeys);
+    const activeSet = new Set(activeSetupKeys);
     const stale = (data ?? [])
       .map((r) => r.signal_key)
       .filter((key) => !activeSet.has(key));
@@ -181,19 +258,19 @@ export class SupabaseStore {
       .in("signal_key", stale);
 
     if (updateError) {
-      logger.error("Failed to deactivate stale signals", updateError);
+      logger.error("Failed to deactivate stale setups", updateError);
       return;
     }
 
-    logger.info("Deactivated stale signals", { count: stale.length });
+    logger.info("Deactivated stale setups", { count: stale.length });
   }
 
-  async insertSignalEvents(events: SignalEventInput[]): Promise<void> {
+  async insertSetupEvents(events: SetupEventInput[]): Promise<void> {
     if (!this.client || events.length === 0) return;
 
     const rows = events.map((e) => ({
       exchange: e.exchange,
-      signal_key: e.signalKey,
+      signal_key: e.setupKey,
       strategy_id: e.strategyId,
       event_type: e.eventType,
       message: e.message,
@@ -201,7 +278,145 @@ export class SupabaseStore {
     }));
 
     const { error } = await this.db.from("signal_events").insert(rows);
-    if (error) logger.error("Failed to insert signal events", error);
+    if (error) logger.error("Failed to insert setup events", error);
+  }
+
+  async recordExecutionDecisionDefault(input: ExecutionDecisionDefaultInput): Promise<void> {
+    if (!this.client) return;
+
+    const { error } = await this.db.from("setup_execution_decisions").insert({
+      id: input.decisionId,
+      exchange: input.exchange,
+      setup_key: input.setupKey,
+      strategy_id: input.strategyId,
+      symbol: input.symbol,
+      phase: input.phase,
+      runner_name: input.runnerName,
+      decision: "not_filled",
+      decision_source: "default_no_reply",
+      decision_reason: input.decisionReason ?? null,
+      telegram_chat_id: input.telegramChatId ?? null,
+      telegram_message_id: input.telegramMessageId ?? null,
+      decided_at: new Date().toISOString(),
+    });
+
+    if (error) {
+      logger.error("Failed to insert default execution decision", error);
+    }
+  }
+
+  async updateExecutionDecision(input: {
+    decisionId: string;
+    decision: "filled" | "not_filled";
+    telegramChatId?: string;
+    telegramMessageId?: number;
+    telegramUserId?: number;
+  }): Promise<boolean> {
+    if (!this.client) return false;
+
+    const { data, error } = await this.db
+      .from("setup_execution_decisions")
+      .update({
+        decision: input.decision,
+        decision_source: "telegram_button",
+        telegram_chat_id: input.telegramChatId ?? null,
+        telegram_message_id: input.telegramMessageId ?? null,
+        telegram_user_id: input.telegramUserId ?? null,
+        decided_at: new Date().toISOString(),
+      })
+      .eq("id", input.decisionId)
+      .select("id")
+      .limit(1);
+
+    if (error) {
+      logger.error("Failed to update execution decision", error);
+      return false;
+    }
+
+    return (data ?? []).length > 0;
+  }
+
+  async getPendingExecutionPrompts(exchange: string, limit: number): Promise<PendingExecutionPrompt[]> {
+    if (!this.client) return [];
+
+    const { data: decisionRows, error: decisionError } = await this.db
+      .from("setup_execution_decisions")
+      .select("id, setup_key, created_at")
+      .eq("exchange", exchange)
+      .eq("decision", "not_filled")
+      .eq("decision_source", "default_no_reply")
+      .order("created_at", { ascending: false })
+      .limit(Math.max(limit * 5, 20));
+
+    if (decisionError) {
+      logger.error("Failed to query pending execution decisions", decisionError);
+      return [];
+    }
+
+    const latestDecisionBySetup = new Map<string, string>();
+    for (const row of decisionRows ?? []) {
+      const setupKey = row.setup_key as string;
+      if (!setupKey || latestDecisionBySetup.has(setupKey)) continue;
+      latestDecisionBySetup.set(setupKey, row.id as string);
+    }
+
+    const setupKeys = Array.from(latestDecisionBySetup.keys());
+    if (setupKeys.length === 0) return [];
+
+    const { data: setupRows, error: setupError } = await this.db
+      .from("signals")
+      .select("signal_key, exchange, strategy_id, strategy_name, symbol, direction, phase, score, payload, is_ready, active")
+      .eq("exchange", exchange)
+      .eq("active", true)
+      .eq("is_ready", true)
+      .in("signal_key", setupKeys);
+
+    if (setupError) {
+      logger.error("Failed to query refreshable setups", setupError);
+      return [];
+    }
+
+    const setupByKey = new Map<string, (typeof setupRows)[number]>();
+    for (const row of setupRows ?? []) {
+      const setupKey = row.signal_key as string;
+      if (!setupKey) continue;
+      setupByKey.set(setupKey, row);
+    }
+
+    const results: PendingExecutionPrompt[] = [];
+    for (const setupKey of setupKeys) {
+      if (results.length >= limit) break;
+      const setupRow = setupByKey.get(setupKey);
+      if (!setupRow) continue;
+
+      const payload = (setupRow.payload as Record<string, unknown> | null) ?? {};
+      const hoursSinceListing = payload.hoursSinceListing;
+      const entryWindowEnd = payload.entryWindowEnd;
+      if (typeof hoursSinceListing === "number" && typeof entryWindowEnd === "number" && hoursSinceListing > entryWindowEnd) {
+        continue;
+      }
+
+      const decisionId = latestDecisionBySetup.get(setupKey);
+      if (!decisionId) continue;
+
+      results.push({
+        decisionId,
+        setup: {
+          key: setupKey,
+          exchange: setupRow.exchange as NormalizedSetup["exchange"],
+          strategyId: setupRow.strategy_id as string,
+          strategyName: setupRow.strategy_name as string,
+          symbol: setupRow.symbol as string,
+          direction: (setupRow.direction as "SHORT" | "LONG") ?? "SHORT",
+          phase: setupRow.phase as string,
+          score: Number(setupRow.score ?? 0),
+          isReady: true,
+          payload,
+        },
+      });
+    }
+
+    return results;
   }
 
   async upsertMarketState(rows: MarketStateRow[]): Promise<void> {
@@ -236,12 +451,12 @@ export class SupabaseStore {
         lastError: null,
         lastRunAt: null,
         lastRunDurationMs: null,
-        readyCount: 0,
-        signalCount: 0,
+        readySetupCount: 0,
+        setupCount: 0,
       };
     }
 
-    const [{ data: runnerData }, { data: runData }, { count: readyCount }, { count: signalCount }] =
+    const [{ data: runnerData }, { data: runData }, { count: readySetupCount }, { count: setupCount }] =
       await Promise.all([
         this.db
           .from("engine_status")
@@ -276,12 +491,12 @@ export class SupabaseStore {
       lastError: (runnerData?.last_error as string | null) ?? null,
       lastRunAt: (runData?.finished_at as string | null) ?? null,
       lastRunDurationMs: (runData?.duration_ms as number | null) ?? null,
-      readyCount: readyCount ?? 0,
-      signalCount: signalCount ?? 0,
+      readySetupCount: readySetupCount ?? 0,
+      setupCount: setupCount ?? 0,
     };
   }
 
-  async getReadySignals(exchange: string, limit: number): Promise<Array<{ symbol: string; strategy: string; phase: string; score: number }>> {
+  async getReadySetups(exchange: string, limit: number): Promise<Array<{ symbol: string; strategy: string; phase: string; score: number }>> {
     if (!this.client) return [];
 
     const { data, error } = await this.db
@@ -294,7 +509,7 @@ export class SupabaseStore {
       .limit(limit);
 
     if (error) {
-      logger.error("Failed to query ready signals", error);
+      logger.error("Failed to query ready setups", error);
       return [];
     }
 
@@ -303,6 +518,110 @@ export class SupabaseStore {
       strategy: row.strategy_name,
       phase: row.phase,
       score: Number(row.score ?? 0),
+    }));
+  }
+
+  async getActiveTrackedSetups(input: {
+    exchange: string;
+    strategyIds?: string[];
+    limit: number;
+  }): Promise<ActiveTrackedSetup[]> {
+    if (!this.client) return [];
+
+    let query = this.db
+      .from("signals")
+      .select(
+        "signal_key, exchange, strategy_id, strategy_name, symbol, direction, phase, score, payload, is_ready, updated_at"
+      )
+      .eq("exchange", input.exchange)
+      .eq("active", true)
+      .order("updated_at", { ascending: false })
+      .limit(input.limit);
+
+    if (input.strategyIds && input.strategyIds.length > 0) {
+      query = query.in("strategy_id", input.strategyIds);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      logger.error("Failed to query active tracked setups", error);
+      return [];
+    }
+
+    return (data ?? []).map((row) => ({
+      key: row.signal_key as string,
+      exchange: row.exchange as NormalizedSetup["exchange"],
+      strategyId: row.strategy_id as string,
+      strategyName: row.strategy_name as string,
+      symbol: row.symbol as string,
+      direction: (row.direction as "SHORT" | "LONG") ?? "SHORT",
+      phase: row.phase as string,
+      score: Number(row.score ?? 0),
+      isReady: Boolean(row.is_ready),
+      payload: ((row.payload as Record<string, unknown> | null) ?? {}) as Record<string, unknown>,
+      updatedAt: row.updated_at as string,
+    }));
+  }
+
+  async getPositionsForMember(input: {
+    exchange: string;
+    chatId: string;
+    userId: number;
+    limit: number;
+  }): Promise<ChatPosition[]> {
+    if (!this.client) return [];
+
+    const { data: decisionRows, error: decisionError } = await this.db
+      .from("setup_execution_decisions")
+      .select("setup_key, decided_at")
+      .eq("exchange", input.exchange)
+      .eq("telegram_chat_id", input.chatId)
+      .eq("telegram_user_id", input.userId)
+      .eq("decision", "filled")
+      .order("decided_at", { ascending: false })
+      .limit(Math.max(input.limit * 10, 50));
+
+    if (decisionError) {
+      logger.error("Failed to query chat positions from execution decisions", decisionError);
+      return [];
+    }
+
+    const setupKeys = Array.from(
+      new Set((decisionRows ?? []).map((row) => row.setup_key as string).filter(Boolean))
+    );
+    if (setupKeys.length === 0) return [];
+
+    const positionPhases = [
+      "HOLDING_LEG1",
+      "HOLDING_LEG1_LEG2",
+      "HOLDING_S7",
+      "READY_CLOSE",
+      "CLOSED",
+    ];
+
+    const { data: setupRows, error: setupError } = await this.db
+      .from("signals")
+      .select("signal_key, symbol, strategy_id, strategy_name, phase, payload, updated_at")
+      .eq("exchange", input.exchange)
+      .eq("active", true)
+      .in("signal_key", setupKeys)
+      .in("phase", positionPhases)
+      .order("updated_at", { ascending: false })
+      .limit(input.limit);
+
+    if (setupError) {
+      logger.error("Failed to query chat positions from signals", setupError);
+      return [];
+    }
+
+    return (setupRows ?? []).map((row) => ({
+      key: row.signal_key as string,
+      symbol: row.symbol as string,
+      strategyId: row.strategy_id as string,
+      strategyName: row.strategy_name as string,
+      phase: row.phase as string,
+      payload: ((row.payload as Record<string, unknown> | null) ?? {}) as Record<string, unknown>,
+      updatedAt: row.updated_at as string,
     }));
   }
 }

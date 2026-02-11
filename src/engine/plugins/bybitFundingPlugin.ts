@@ -1,4 +1,4 @@
-import type { NormalizedSignal } from "../../domain/types.js";
+import type { NormalizedSetup } from "../../domain/types.js";
 import { screenFundingShorts } from "../bybitStrategies.js";
 import type { StrategyContext, StrategyPlugin } from "../types.js";
 
@@ -8,21 +8,21 @@ export class BybitFundingPlugin implements StrategyPlugin {
   description = "Funding rate normalization short strategy";
   strategyIds = [this.id];
 
-  async run(ctx: StrategyContext): Promise<NormalizedSignal[]> {
+  async run(ctx: StrategyContext): Promise<NormalizedSetup[]> {
     const raw = await screenFundingShorts(ctx.tickers, ctx.instruments);
 
-    return raw.map<NormalizedSignal>((signal) => ({
-      key: `bybit:funding-short:${signal.symbol}`,
+    return raw.map<NormalizedSetup>((setup) => ({
+      key: `bybit:funding-short:${setup.symbol}`,
       exchange: "bybit",
       strategyId: this.id,
       strategyName: "Funding Short",
-      symbol: signal.symbol,
-      direction: signal.direction,
-      phase: signal.phase,
-      score: signal.score,
-      isReady: signal.phase === "READY",
+      symbol: setup.symbol,
+      direction: setup.direction,
+      phase: setup.phase,
+      score: setup.score,
+      isReady: setup.phase === "READY",
       payload: {
-        ...signal,
+        ...setup,
         generatedAt: new Date(ctx.now).toISOString(),
       },
     }));

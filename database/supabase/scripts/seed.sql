@@ -1,10 +1,8 @@
 insert into public.strategy_configs (strategy_id, exchange, strategy_name, enabled, settings)
 values
-  ('bybit:funding-short:v1', 'bybit', 'Funding Short', true, '{}'::jsonb),
-  ('bybit:new-listing-suite:v1', 'bybit', 'New Listing Suite', true, '{}'::jsonb),
-  ('bybit:new-listing:ls25_8h:v1', 'bybit', 'New Listing LS25', true, '{}'::jsonb),
-  ('bybit:new-listing:red_12h:v1', 'bybit', 'New Listing RED', true, '{}'::jsonb),
-  ('bybit:new-listing:green_24h:v1', 'bybit', 'New Listing GREEN', true, '{}'::jsonb),
+  ('bybit:new-listing-suite:v2', 'bybit', 'New Listing Suite v2', true, '{}'::jsonb),
+  ('bybit:new-listing:red4h-hivol:v2', 'bybit', 'New Listing Red4h+HiVol', true, '{}'::jsonb),
+  ('bybit:new-listing:s7-pumpdump:v2', 'bybit', 'New Listing S7 PumpDump', true, '{}'::jsonb),
   ('binance:placeholder:v1', 'binance', 'Placeholder', false, '{}'::jsonb),
   ('okx:placeholder:v1', 'okx', 'Placeholder', false, '{}'::jsonb)
 on conflict (strategy_id) do update

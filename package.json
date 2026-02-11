@@ -7,7 +7,9 @@
     "dev": "tsx src/index.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
-    "lint": "eslint \"src/**/*.ts\""
+    "lint": "eslint \"src/**/*.ts\"",
+    "telegram:mock-triggers": "tsx src/scripts/telegramMockTriggers.ts",
+    "telegram:mock-binance-timeline": "tsx src/scripts/telegramMockBinanceTimeline.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.4",

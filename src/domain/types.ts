@@ -1,6 +1,6 @@
 export type ExchangeId = "bybit" | "binance" | "okx";
 
-export interface NormalizedSignal {
+export interface NormalizedSetup {
   key: string;
   exchange: ExchangeId;
   strategyId: string;
@@ -33,12 +33,12 @@ export interface ScanRunInput {
   durationMs: number;
   status: "ok" | "error";
   error?: string;
-  signalCount: number;
-  readyCount: number;
+  setupCount: number;
+  readySetupCount: number;
   meta?: Record<string, unknown>;
 }
 
-export interface ExistingSignalState {
+export interface ExistingSetupState {
   signal_key: string;
   phase: string;
   is_ready: boolean;
@@ -52,6 +52,6 @@ export interface RunnerStatusSnapshot {
   lastError: string | null;
   lastRunAt: string | null;
   lastRunDurationMs: number | null;
-  readyCount: number;
-  signalCount: number;
+  readySetupCount: number;
+  setupCount: number;
 }

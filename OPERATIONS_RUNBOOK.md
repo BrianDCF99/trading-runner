@@ -4,7 +4,7 @@ Date: February 10, 2026
 
 ## 1. Architecture
 
-- `apps/runner`: 24/7 strategy service (market scans, signal generation, DB writes, Telegram alerts)
+- `apps/runner`: 24/7 strategy service (market scans, setup generation, DB writes, Telegram alerts)
 - `apps/web`: read-only dashboard that queries DB
 - `database/supabase`: SQL schema + RLS + seed data
 
@@ -21,18 +21,30 @@ Run in SQL editor, in order:
 1. `database/supabase/migrations/001_init.sql`
 2. `database/supabase/migrations/002_policies.sql`
 3. `database/supabase/migrations/003_harden_read_policies_authenticated.sql`
-4. `database/supabase/scripts/seed.sql`
+4. `database/supabase/migrations/004_strategy_trackers.sql`
+5. `database/supabase/migrations/005_set_pacific_timezone.sql`
+6. `database/supabase/migrations/006_setup_execution_decisions.sql`
+7. `database/supabase/migrations/007_current_setup_stages_view.sql`
+8. `database/supabase/migrations/008_new_listing_only_scope.sql`
+9. `database/supabase/scripts/seed.sql`
+
+Timezone note: migration `005_set_pacific_timezone.sql` normalizes DB/session timezone to `America/Los_Angeles` (PT).
 
 If policies were already applied before this update, run:
 
 1. `database/supabase/migrations/003_harden_read_policies_authenticated.sql`
+2. `database/supabase/migrations/004_strategy_trackers.sql`
+3. `database/supabase/migrations/005_set_pacific_timezone.sql`
+4. `database/supabase/migrations/006_setup_execution_decisions.sql`
+5. `database/supabase/migrations/007_current_setup_stages_view.sql`
+6. `database/supabase/migrations/008_new_listing_only_scope.sql`
 
 ## 4. Environment Setup
 
 Runner:
 
 ```bash
-cp apps/runner/.env.example apps/runner/.env
+cp .env.example .env
 ```
 
 Required runner vars:
@@ -49,7 +61,7 @@ Optional runner vars:
 Web:
 
 ```bash
-cp apps/web/.env.example apps/web/.env
+cp ../trading-web/.env.example ../trading-web/.env
 ```
 
 Required web vars:
@@ -97,6 +109,13 @@ Both templates are documented in `apps/runner/deploy/README.md`.
 
 Toggles are controlled by `strategy_configs.enabled`.
 
+Current default scope (Bybit):
+
+- `bybit:new-listing-suite:v2` enabled
+- `bybit:new-listing:red4h-hivol:v2` enabled
+- `bybit:new-listing:s7-pumpdump:v2` enabled
+- Other Bybit strategy IDs disabled
+
 Examples:
 
 Disable funding strategy:
@@ -112,7 +131,7 @@ Disable only RED new-listing variant:
 ```sql
 update public.strategy_configs
 set enabled = false
-where strategy_id = 'bybit:new-listing:red_12h:v1';
+where strategy_id = 'bybit:new-listing:red4h-hivol:v2';
 ```
 
 Enable whole new-listing suite (global):
@@ -120,7 +139,16 @@ Enable whole new-listing suite (global):
 ```sql
 update public.strategy_configs
 set enabled = true
-where strategy_id = 'bybit:new-listing-suite:v1';
+where strategy_id = 'bybit:new-listing-suite:v2';
+```
+
+Enable funding later (expansion):
+
+```sql
+insert into public.strategy_configs (strategy_id, exchange, strategy_name, enabled, settings)
+values ('bybit:funding-short:v1', 'bybit', 'Funding Short', true, '{}'::jsonb)
+on conflict (strategy_id) do update
+set enabled = true, updated_at = now();
 ```
 
 Variant-level disables take precedence over suite-level enable in runner filtering.
@@ -144,6 +172,7 @@ When Telegram polling is enabled:
 - `/status`
 - `/ready`
 - `/scan`
+- `/refresh` (re-send pending entry prompts still `READY` and still within entry window)
 
 ## 12. Manual Tasks Still Required
 
@@ -152,3 +181,18 @@ When Telegram polling is enabled:
 - Provide real `.env` values.
 - Deploy runner service to server/VPS.
 - Deploy web app static bundle to hosting platform.
+
+## 13. Stage Snapshot View
+
+`current_setup_stages` gives one latest row per `ticker` and `exchange`.
+
+- Includes active potential setups (excludes `SKIPPED`).
+- Keeps `READY_CLOSE` setups for 24 hours after closure.
+- Hides expired/non-potential rows.
+
+```sql
+select ticker, current_stage, stage_timestamp
+from public.current_setup_stages
+where exchange = 'bybit'
+order by stage_timestamp desc;
+```

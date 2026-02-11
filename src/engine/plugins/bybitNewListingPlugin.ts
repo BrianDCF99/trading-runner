@@ -1,52 +1,48 @@
-import type { NormalizedSignal } from "../../domain/types.js";
+import type { NormalizedSetup } from "../../domain/types.js";
 import { screenNewListings } from "../bybitStrategies.js";
 import type { StrategyContext, StrategyPlugin } from "../types.js";
 
 const LISTING_STRATEGY_IDS = {
-  suite: "bybit:new-listing-suite:v1",
-  ls25: "bybit:new-listing:ls25_8h:v1",
-  red: "bybit:new-listing:red_12h:v1",
-  green: "bybit:new-listing:green_24h:v1",
+  suite: "bybit:new-listing-suite:v2",
+  red4hHiVol: "bybit:new-listing:red4h-hivol:v2",
+  s7PumpDump: "bybit:new-listing:s7-pumpdump:v2",
 } as const;
 
 function strategyName(strategy: string): string {
-  if (strategy === "LS25_8h") return "New Listing LS25";
-  if (strategy === "RED_12h") return "New Listing RED";
-  return "New Listing GREEN";
+  if (strategy === "RED4H_HIVOL") return "New Listing Red4h+HiVol";
+  return "New Listing S7 PumpDump";
 }
 
 function strategyId(strategy: string): string {
-  if (strategy === "LS25_8h") return LISTING_STRATEGY_IDS.ls25;
-  if (strategy === "RED_12h") return LISTING_STRATEGY_IDS.red;
-  return LISTING_STRATEGY_IDS.green;
+  if (strategy === "RED4H_HIVOL") return LISTING_STRATEGY_IDS.red4hHiVol;
+  return LISTING_STRATEGY_IDS.s7PumpDump;
 }
 
 export class BybitNewListingPlugin implements StrategyPlugin {
   id = LISTING_STRATEGY_IDS.suite;
   exchange = "bybit" as const;
-  description = "Bybit new listing multi-window short suite";
+  description = "Bybit new listing Portfolio B v2 (Red4h+HiVol + S7 PumpDump, SI-C)";
   strategyIds = [
     LISTING_STRATEGY_IDS.suite,
-    LISTING_STRATEGY_IDS.ls25,
-    LISTING_STRATEGY_IDS.red,
-    LISTING_STRATEGY_IDS.green,
+    LISTING_STRATEGY_IDS.red4hHiVol,
+    LISTING_STRATEGY_IDS.s7PumpDump,
   ];
 
-  async run(ctx: StrategyContext): Promise<NormalizedSignal[]> {
+  async run(ctx: StrategyContext): Promise<NormalizedSetup[]> {
     const raw = await screenNewListings(ctx.tickers, ctx.instruments);
 
-    return raw.map<NormalizedSignal>((signal) => ({
-      key: `bybit:new-listing:${signal.strategy}:${signal.symbol}`,
+    return raw.map<NormalizedSetup>((setup) => ({
+      key: `bybit:new-listing:${setup.strategy}:${setup.symbol}`,
       exchange: "bybit",
-      strategyId: strategyId(signal.strategy),
-      strategyName: strategyName(signal.strategy),
-      symbol: signal.symbol,
-      direction: signal.direction,
-      phase: signal.phase,
-      score: signal.score,
-      isReady: signal.phase === "READY",
+      strategyId: strategyId(setup.strategy),
+      strategyName: strategyName(setup.strategy),
+      symbol: setup.symbol,
+      direction: setup.direction,
+      phase: setup.phase,
+      score: setup.score,
+      isReady: setup.phase === "READY_LEG1" || setup.phase === "READY_LEG2" || setup.phase === "READY_S7",
       payload: {
-        ...signal,
+        ...setup,
         generatedAt: new Date(ctx.now).toISOString(),
       },
     }));
